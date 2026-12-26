@@ -29,7 +29,8 @@ import {
   MqttSettings,
   OriginConfiguration,
   Select,
-  Sensor
+  Sensor,
+  Switch
 } from 'mqtt2ha';
 import {
   DeviceBase,
@@ -252,6 +253,7 @@ export class Thermostat {
   private readonly mqttPower: Sensor | undefined;
   /** Set instead of {@link mqttPower} when this device cannot report power, to retire a previously published entity. */
   private readonly mqttRetiredPower: Sensor | undefined;
+  private readonly mqttFollowSchedule: Switch;
 
   private readonly mysaStatusUpdateHandler = (status: Status) => {
     void this.handleMysaStatusUpdate(status).catch((error: unknown) => {
@@ -521,6 +523,31 @@ export class Thermostat {
       }
     });
 
+    this.mqttFollowSchedule = new Switch(
+      {
+        mqtt: this.mqttSettings,
+        logger: this.logger,
+        component: {
+          component: 'switch',
+          device: this.mqttDevice,
+          origin: this.mqttOrigin,
+          unique_id: `mysa_${mysaDevice.Id}_follow_schedule`,
+          name: 'Follow Schedule'
+        }
+      },
+      async (topic, message) => {
+        this.logger.debug(`${topic} Received follow schedule command: ${message}`);
+        this.mysaApiClient.setDeviceState(
+          this.mysaDevice.Id,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          message === 'ON' ? 'followSchedule' : 'hold'
+        );
+      }
+    );
+
     // The discovery config is retained, so a device that can no longer report power has to have
     // its topic cleared explicitly — otherwise an entity published by an earlier run lingers in
     // Home Assistant forever.
@@ -567,6 +594,13 @@ export class Thermostat {
         await this.mqttTemperatureSource.writeConfig();
       }
       await this.mqttRetiredTemperatureSource?.removeConfig();
+
+      this.logger.debug(`Initial ScheduleMode: ${state.ScheduleMode?.v} for device ${this.mysaDevice.Id}`);
+      await this.mqttFollowSchedule.setState(
+        'state_topic',
+        state.Mode != null && state.ScheduleMode?.v === 1 ? 'ON' : 'OFF'
+      );
+      await this.mqttFollowSchedule.writeConfig();
 
       this.mysaApiClient.emitter.on('statusChanged', this.mysaStatusUpdateHandler);
       this.mysaApiClient.emitter.on('stateChanged', this.mysaStateChangeHandler);
@@ -652,6 +686,7 @@ export class Thermostat {
     await this.mqttHumidity.setState('state_topic', 'None');
     // 'None' is not one of the configured options, so setSelectedOption would warn and drop it.
     await this.mqttTemperatureSource?.setState('state_topic', 'None');
+    await this.mqttFollowSchedule.setState('state_topic', 'OFF');
   }
 
   /**
@@ -883,6 +918,12 @@ export class Thermostat {
         if (state.fanSpeed !== undefined) {
           this.mqttClimate.currentFanMode = state.fanSpeed;
         }
+        if (state.followSchedule != null && state.followSchedule === 'followSchedule') {
+          this.mqttFollowSchedule.on();
+        } else {
+          this.mqttFollowSchedule.off();
+        }
+
         break;
 
       case 'dry':

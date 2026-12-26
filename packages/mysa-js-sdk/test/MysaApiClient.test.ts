@@ -107,6 +107,30 @@ describe('MysaApiClient.setDeviceState', () => {
     expect(restUpdates()).toEqual([]);
   });
 
+  it.each([
+    ['followSchedule', 1],
+    ['hold', 2]
+  ] as const)('maps schedule mode %s to the MQTT command value %i', async (scheduleMode, encodedMode) => {
+    const { client, publish } = setup();
+
+    await client.setDeviceState(BB_ID, undefined, undefined, undefined, undefined, scheduleMode);
+
+    const payload = publish.mock.calls[0][2];
+    expect(payload).toBeInstanceOf(Uint8Array);
+    const command = JSON.parse(new TextDecoder().decode(payload as Uint8Array));
+    expect(command.body.cmd[0].ho).toBe(encodedMode);
+  });
+
+  it('does not fall back to REST for a schedule mode change', async () => {
+    const { client, publish, restUpdates } = setup();
+    publish.mockRejectedValueOnce(rejectedPublish());
+
+    await expect(
+      client.setDeviceState(BB_ID, undefined, undefined, undefined, undefined, 'hold')
+    ).rejects.toBeInstanceOf(MqttPublishError);
+    expect(restUpdates()).toEqual([]);
+  });
+
   it('falls back to the REST API when the broker rejects the command', async () => {
     const { client, publish, restUpdates } = setup();
     publish.mockRejectedValueOnce(rejectedPublish());

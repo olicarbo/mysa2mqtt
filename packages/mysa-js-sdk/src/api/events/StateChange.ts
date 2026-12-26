@@ -1,4 +1,4 @@
-import { MysaDeviceMode, MysaFanSpeedMode } from '@/api/MysaDeviceMode';
+import { MysaDeviceMode, MysaFanSpeedMode, MysaScheduleMode } from '@/api/MysaDeviceMode';
 import { MysaTrackedSensor } from '@/api/MysaTrackedSensor';
 
 /**
@@ -22,4 +22,6 @@ export interface StateChange {
    * Arrives as soon as the selection changes, rather than on the next periodic status message.
    */
   trackedSensor?: MysaTrackedSensor;
+  /** Optional schedule mode (followSchedule or hold). */
+  followSchedule?: MysaScheduleMode;
 }

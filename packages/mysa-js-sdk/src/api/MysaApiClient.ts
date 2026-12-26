@@ -34,7 +34,7 @@ import {
 import { Logger, VoidLogger } from './Logger';
 import { MysaApiClientEventTypes } from './MysaApiClientEventTypes';
 import { MysaApiClientOptions } from './MysaApiClientOptions';
-import { MysaDeviceMode, MysaFanSpeedMode } from './MysaDeviceMode';
+import { MysaDeviceMode, MysaFanSpeedMode, MysaScheduleMode } from './MysaDeviceMode';
 import { MysaTrackedSensor } from './MysaTrackedSensor';
 
 dayjs.extend(duration);
@@ -450,14 +450,14 @@ export class MysaApiClient {
   /**
    * Sets the state of a specific device.
    *
-   * This method allows you to change the temperature set point, operating mode, fan speed and tracked sensor of a Mysa
-   * device. The command is sent through the MQTT connection used for real-time device control.
+   * This method allows you to change the temperature set point, operating mode, fan speed, tracked sensor and schedule
+   * mode of a Mysa device. The command is sent through the MQTT connection used for real-time device control.
    *
    * When the MQTT command cannot be delivered, a set point and/or mode change is sent through Mysa's REST API instead,
    * the same way the Mysa app does. If the device's MQTT topic rejected the command outright — which AWS IoT signals by
    * dropping the connection, as now happens on some accounts for every publish — later set point and mode changes for
-   * that device go straight to the REST API. Fan speed and tracked sensor changes have no REST equivalent and are
-   * always sent over MQTT.
+   * that device go straight to the REST API. Fan speed, tracked sensor and schedule mode changes have no REST
+   * equivalent and are always sent over MQTT.
    *
    * @example
    *
@@ -473,6 +473,9 @@ export class MysaApiClient {
    *
    * // Set fan speed
    * await client.setDeviceState('device123', undefined, undefined, 'auto');
+   *
+   * // Set schedule mode
+   * await client.setDeviceState('device123', undefined, undefined, undefined, undefined, 'hold');
    * ```
    *
    * @param deviceId - The ID of the device to control.
@@ -481,6 +484,7 @@ export class MysaApiClient {
    * @param fanSpeed - The fan speed mode to set ('low', 'medium', 'high', 'max', 'auto', or undefined to leave
    *   unchanged).
    * @param trackedSensor - The sensor an in-floor thermostat should regulate against, or undefined to leave unchanged.
+   * @param scheduleMode - The schedule mode ('followSchedule' or 'hold'), or undefined to leave unchanged.
    * @throws {@link UnauthenticatedError} When the client cannot authenticate with its credentials.
    * @throws {@link UnknownDeviceError} When the device id does not match any device on the account.
    * @throws {@link UnsupportedFanSpeedError} When the requested fan speed is not supported by the device.
@@ -494,7 +498,8 @@ export class MysaApiClient {
     setPoint?: number,
     mode?: MysaDeviceMode,
     fanSpeed?: MysaFanSpeedMode,
-    trackedSensor?: MysaTrackedSensor
+    trackedSensor?: MysaTrackedSensor,
+    scheduleMode?: MysaScheduleMode
   ) {
     this._logger.debug(`Setting device state for '${deviceId}'`);
 
@@ -531,7 +536,7 @@ export class MysaApiClient {
     await this._getFreshSession();
 
     // Only set point and mode changes have a known REST encoding.
-    const canUseRest = fanSpeed === undefined && trackedSensor === undefined;
+    const canUseRest = fanSpeed === undefined && trackedSensor === undefined && scheduleMode === undefined;
 
     if (canUseRest && this._mqttRejectedDeviceIds.has(deviceId)) {
       this._logger.debug(`MQTT commands are rejected for '${deviceId}'; using the REST API`);
@@ -540,7 +545,7 @@ export class MysaApiClient {
     }
 
     try {
-      await this._setDeviceStateViaMqtt(deviceId, device, setPoint, mode, fanSpeed, trackedSensor);
+      await this._setDeviceStateViaMqtt(deviceId, device, setPoint, mode, fanSpeed, trackedSensor, scheduleMode);
       this._logger.debug(`Device state publish succeeded for '${deviceId}'`);
       return;
     } catch (error) {
@@ -569,6 +574,7 @@ export class MysaApiClient {
    * @param mode - The operating mode, or undefined to leave it unchanged.
    * @param fanSpeed - The fan speed, already validated against the device's capabilities, or undefined.
    * @param trackedSensor - The tracked sensor, already validated against the device's model, or undefined.
+   * @param scheduleMode - The schedule mode, or undefined to leave it unchanged.
    * @throws {@link MqttPublishError} When the command cannot be published.
    * @throws {@link Error} When the MQTT connection cannot be established.
    */
@@ -578,7 +584,8 @@ export class MysaApiClient {
     setPoint: number | undefined,
     mode: MysaDeviceMode | undefined,
     fanSpeed: MysaFanSpeedMode | undefined,
-    trackedSensor: MysaTrackedSensor | undefined
+    trackedSensor: MysaTrackedSensor | undefined,
+    scheduleMode: MysaScheduleMode | undefined
   ): Promise<void> {
     this._logger.debug(`Initializing MQTT connection...`);
     const mqttConnection = await this._getMqttConnection();
@@ -587,6 +594,7 @@ export class MysaApiClient {
 
     this._logger.debug(`Sending request to set device state for '${deviceId}'...`);
     const fanSpeedMap = buildFanSpeedSendMap(device, mode);
+    const scheduleModeMap: Record<MysaScheduleMode, number> = { followSchedule: 1, hold: 2 };
 
     const payload = serializeMqttPayload<ChangeDeviceState>({
       msg: InMessageType.CHANGE_DEVICE_STATE,
@@ -622,7 +630,8 @@ export class MysaApiClient {
             sp: setPoint,
             md: mode ? ModeSendMap[mode] : undefined,
             fn: fanSpeed ? fanSpeedMap[fanSpeed] : undefined,
-            tr: trackedSensor ? TrackedSensorSendMap[trackedSensor] : undefined
+            tr: trackedSensor ? TrackedSensorSendMap[trackedSensor] : undefined,
+            ho: scheduleMode ? scheduleModeMap[scheduleMode] : undefined
           }
         ]
       }
@@ -1547,6 +1556,12 @@ export class MysaApiClient {
               5: 'fan_only',
               6: 'dry'
             };
+
+            const scheduledModeMap: Record<number, MysaScheduleMode> = {
+              1: 'followSchedule',
+              2: 'hold'
+            };
+
             this.emitter.emit('stateChanged', {
               deviceId: parsedPayload.src.ref,
               mode: parsedPayload.body.state.md ? modeMap[parsedPayload.body.state.md] : undefined,
@@ -1556,7 +1571,9 @@ export class MysaApiClient {
               trackedSensor:
                 parsedPayload.body.state.tr !== undefined
                   ? TrackedSensorReceiveMap[parsedPayload.body.state.tr]
-                  : undefined
+                  : undefined,
+              followSchedule:
+                parsedPayload.body.state.ho !== undefined ? scheduledModeMap[parsedPayload.body.state.ho] : undefined
             });
             break;
           }

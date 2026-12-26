@@ -44,6 +44,8 @@ export interface ChangeDeviceState extends MsgPayload<InMessageType.CHANGE_DEVIC
          * `trackedSnsr` status field the device reports back.
          */
         tr?: number;
+        /** Optional schedule mode (1 = follow schedule, 2 = hold). */
+        ho?: number;
       }
     ];
     /**

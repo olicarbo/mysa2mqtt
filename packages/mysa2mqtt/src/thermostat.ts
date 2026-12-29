@@ -537,14 +537,18 @@ export class Thermostat {
       },
       async (topic, message) => {
         this.logger.debug(`${topic} Received follow schedule command: ${message}`);
-        this.mysaApiClient.setDeviceState(
-          this.mysaDevice.Id,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          message === 'ON' ? 'followSchedule' : 'hold'
-        );
+        try {
+          await this.mysaApiClient.setDeviceState(
+            this.mysaDevice.Id,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            message === 'ON' ? 'followSchedule' : 'hold'
+          );
+        } catch (error) {
+          this.logger.error('Failed to update Mysa schedule mode', { error, deviceId: this.mysaDevice.Id });
+        }
       }
     );
 

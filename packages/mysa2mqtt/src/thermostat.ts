@@ -668,6 +668,9 @@ export class Thermostat {
       state.CorrectedTemp != null ? state.CorrectedTemp.v.toFixed(2) : 'None'
     );
     await this.mqttHumidity.setState('state_topic', state.Humidity != null ? state.Humidity.v.toFixed(2) : 'None');
+    if (state.ScheduleMode != null) {
+      await this.mqttFollowSchedule.setState('state_topic', state.ScheduleMode.v === 1 ? 'ON' : 'OFF');
+    }
   }
 
   async stop() {

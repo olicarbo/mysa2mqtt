@@ -535,6 +535,19 @@ export class MysaApiClient {
     // connection after the session died — with no source ref to attribute it to.
     await this._getFreshSession();
 
+    // A schedule-mode change on its own can go through the hold endpoints of the REST API.
+    const scheduleOnly =
+      scheduleMode !== undefined &&
+      setPoint === undefined &&
+      mode === undefined &&
+      fanSpeed === undefined &&
+      trackedSensor === undefined;
+
+    if (scheduleOnly && this._mqttRejectedDeviceIds.has(deviceId)) {
+      await this._setScheduleModeViaRest(deviceId, device, scheduleMode);
+      return;
+    }
+
     // Only set point and mode changes have a known REST encoding.
     const canUseRest = fanSpeed === undefined && trackedSensor === undefined && scheduleMode === undefined;
 
@@ -549,6 +562,12 @@ export class MysaApiClient {
       this._logger.debug(`Device state publish succeeded for '${deviceId}'`);
       return;
     } catch (error) {
+      if (scheduleOnly) {
+        this._logger.warn(`Failed to set schedule mode for '${deviceId}' over MQTT; using the REST API`, error);
+        await this._setScheduleModeViaRest(deviceId, device, scheduleMode);
+        return;
+      }
+
       if (!canUseRest) {
         this._logger.error(`Failed to set device state for '${deviceId}'`, error);
         throw error;
@@ -563,6 +582,58 @@ export class MysaApiClient {
       this._logger.error(`Failed to set device state for '${deviceId}'`, error);
       throw error;
     }
+  }
+
+  /**
+   * Follows the schedule (removes the hold) or holds the current mode and set point, through the REST API.
+   *
+   * @param deviceId - The ID of the device to control.
+   * @param device - The device to control.
+   * @param scheduleMode - The schedule mode to apply.
+   * @throws {@link MysaApiError} When the API request fails.
+   */
+  private async _setScheduleModeViaRest(deviceId: string, device: DeviceBase, scheduleMode: MysaScheduleMode) {
+    let body: string | undefined;
+
+    if (scheduleMode === 'hold') {
+      const shadow = await this.getDeviceShadowState(deviceId);
+      const modeValue = shadow.modes?.reported?.mode ?? shadow.modes?.desired?.mode;
+      const currentMode = modeValue !== undefined ? ShadowModeReceiveMap[modeValue] : undefined;
+      if (currentMode === undefined) {
+        throw new Error(`Cannot hold '${deviceId}': its current mode is unknown`);
+      }
+
+      const section = isCoolingCapable(device) && currentMode === 'cool' ? 'targetCool' : 'targetHeat';
+      const current = shadow[section]?.reported?.setpoint ?? shadow[section]?.desired?.setpoint;
+      const setPoint = currentMode === 'heat' || currentMode === 'cool' ? current : undefined;
+      const state = buildShadowStateUpdate(device, setPoint, currentMode);
+
+      body = JSON.stringify({
+        deviceId,
+        holdType: 'permanent',
+        // Mysa refuses a start time that is not in the future when the request arrives.
+        startTime: new Date(Date.now() + 10_000).toISOString(),
+        state: { modes: state?.modes, targetHeat: state?.targetHeat, targetCool: state?.targetCool }
+      });
+    }
+
+    const session = await this._getFreshSession();
+    const url = `${MysaBackendBaseUrl}/schedule/hold${body ? '' : `/${deviceId}`}`;
+    const response = await this._fetcher(url, {
+      method: body ? 'POST' : 'DELETE',
+      headers: {
+        Authorization: `${session.getIdToken().getJwtToken()}`,
+        'Content-Type': 'application/json'
+      },
+      body
+    });
+
+    // 404 on DELETE means there was no hold: the device already follows its schedule.
+    if (!response.ok && !(body === undefined && response.status === 404)) {
+      throw new MysaApiError(response);
+    }
+
+    this._logger.debug(`REST schedule mode update succeeded for '${deviceId}'`);
   }
 
   /**

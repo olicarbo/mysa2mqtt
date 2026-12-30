@@ -121,14 +121,15 @@ describe('MysaApiClient.setDeviceState', () => {
     expect(command.body.cmd[0].ho).toBe(encodedMode);
   });
 
-  it('does not fall back to REST for a schedule mode change', async () => {
-    const { client, publish, restUpdates } = setup();
+  it('removes the hold through REST when a followSchedule command is rejected', async () => {
+    const { client, publish, calls } = setup();
     publish.mockRejectedValueOnce(rejectedPublish());
 
-    await expect(
-      client.setDeviceState(BB_ID, undefined, undefined, undefined, undefined, 'hold')
-    ).rejects.toBeInstanceOf(MqttPublishError);
-    expect(restUpdates()).toEqual([]);
+    await client.setDeviceState(BB_ID, undefined, undefined, undefined, undefined, 'followSchedule');
+
+    // The test fetcher answers 404, which means there was no hold to remove.
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE' });
+    expect(calls.at(-1)?.url).toMatch(new RegExp(`/schedule/hold/${BB_ID}$`));
   });
 
   it('falls back to the REST API when the broker rejects the command', async () => {
